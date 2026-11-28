@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { SceneVideo } from "./SceneVideo";
+import { NexusStandby } from "@/components/tv/NexusStandby";
 import type { DisplayScene } from "@/lib/tv/protocol";
 import { shouldMuteNexusVideo } from "./nexusVideoAudio";
 
@@ -13,11 +14,12 @@ const titles:Record<string,string>={
   NEXUS_SYSTEM_BREACH:"ANOMALÍA DETECTADA",
 };
 
-export function NexusScene({scene,paused,muted,volume,onEnded,onError,onPlaying}:{scene:DisplayScene;paused:boolean;muted:boolean;volume:number;onPlaying:()=>void;onEnded:()=>void;onError:(message:string)=>void}){
+export function NexusScene({scene,paused,muted,volume,onEnded,onError,onPlaying,getSpeechLevel}:{scene:DisplayScene;paused:boolean;muted:boolean;volume:number;getSpeechLevel?:()=>number;onPlaying:()=>void;onEnded:()=>void;onError:(message:string)=>void}){
   const payload=scene.payload;const state=(payload.state??scene.scene_type.replace(/^NEXUS_/,"")).toUpperCase();
   const videoMuted=shouldMuteNexusVideo(scene,muted);
   const showIdentity=["IDENTITY_REVEAL","NICKNAME_CONFIRMED","PLAYER_UNLOCKED"].includes(state);
   const showPhoto=["AVATAR_PROCESSING","GAMER_CALIBRATION","PLAYER_UNLOCKED"].includes(state)&&payload.photoUrl;
+  if(state==="DETECTION"&&!payload.videoUrl)return <NexusStandby speaking getSpeechLevel={getSpeechLevel}/>;
   if(payload.videoUrl)return <SceneVideo src={payload.videoUrl} paused={paused} muted={videoMuted} volume={volume} loop={payload.videoLoop} onPlaying={onPlaying} onEnded={onEnded} onError={onError}/>;
   return <div className="relative h-full w-full overflow-hidden bg-[#080e24] text-center">
     <NexusCore speaking={Boolean(scene.sound.url)}/><div className="absolute inset-0 bg-[radial-gradient(circle,transparent_25%,rgba(8,14,36,.55)_100%)]"/>
