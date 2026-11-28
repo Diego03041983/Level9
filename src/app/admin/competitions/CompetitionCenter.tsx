@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/ui/AppShell";
 import { robloxStandings } from "@/lib/domain/roblox-standings";
+import { sameRoster, tournamentDrawOrder } from "@/lib/competition/tournament-order";
 import { suggestRobloxGroup } from "@/lib/competition/roblox-group";
 
 type Player={id:string;first_name:string;gamer_tag:string|null;player_number:number;administrative_status:string;operational_status:string;registration_status:string};
@@ -30,13 +31,6 @@ const games=[
   ["super-golf","Super Golf!","golpes; menos es mejor"],
 ] as const;
 const stateName:Record<string,string>={available:"Disponible",called:"Convocado",competing:"Jugando",resting:"Descanso",unavailable:"No disponible",pending:"Pendiente",live:"En juego",complete:"Terminado"};
-function shuffle<T>(ids:T[]){const result=[...ids];for(let index=result.length-1;index>0;index--){const target=Math.floor(Math.random()*(index+1));[result[index],result[target]]=[result[target],result[index]]}return result}
-function drawOrder(ids:string[],teamGame:boolean){
-  const players=shuffle(ids);
-  if(!teamGame)return players;
-  const pairs=Array.from({length:players.length/2},(_,index)=>players.slice(index*2,index*2+2));
-  return shuffle(pairs).flat();
-}
 
 export function CompetitionCenter(){
   const [data,setData]=useState<Data|null>(null);
@@ -51,25 +45,27 @@ export function CompetitionCenter(){
   const [allowRepeat,setAllowRepeat]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("Cargando competencias…");
+  const loadedScale=useRef("");
   const load=useCallback(async()=>{
     const response=await fetch("/api/admin/competition-center",{cache:"no-store"});
     const body=await response.json();
     if(!response.ok)throw new Error(body.error??"No se pudieron cargar las competencias");
     setData(body);setActivityId(value=>value||body.activities?.[0]?.id||"");
     const roblox=body.activities?.find((item:Activity)=>item.activity_type==="roblox");
-    if(Array.isArray(roblox?.rules?.robloxPoints))setScaleText(roblox.rules.robloxPoints.join(","));
+    if(Array.isArray(roblox?.rules?.robloxPoints)){const scale=roblox.rules.robloxPoints.join(",");if(loadedScale.current!==scale){loadedScale.current=scale;setScaleText(scale)}}
   },[]);
   useEffect(()=>{const timer=window.setTimeout(()=>void load().catch(error=>setMessage(error.message)),0);return()=>clearTimeout(timer)},[load]);
+  useEffect(()=>{const timer=window.setInterval(()=>void load().catch(()=>undefined),3000);return()=>clearInterval(timer)},[load]);
   const activity=data?.activities.find(item=>item.id===activityId);
   const rosterDiscipline=activity?.activity_type==="roblox"?discipline:"main";
+  const savedRosterKey=JSON.stringify(data?.rosters.filter(item=>item.activity_id===activityId&&item.discipline===rosterDiscipline).map(item=>item.participant_id).sort()??[]);
   useEffect(()=>{
-    if(!data)return;
     const timer=window.setTimeout(()=>{
-      setSelected(data.rosters.filter(item=>item.activity_id===activityId&&item.discipline===rosterDiscipline).map(item=>item.participant_id));
+      setSelected(JSON.parse(savedRosterKey) as string[]);
       setPreview(null);
     },0);
     return()=>clearTimeout(timer);
-  },[data,activityId,rosterDiscipline]);
+  },[savedRosterKey,activityId,rosterDiscipline]);
   const post=async(body:Record<string,unknown>)=>{
     if(!data)return null;
     setBusy(true);
@@ -91,6 +87,7 @@ export function CompetitionCenter(){
   const playerName=(id:string)=>{const player=data?.players.find(item=>item.id===id);return player?.gamer_tag||player?.first_name||"Jugador"};
   const active=data?.players.filter(item=>item.administrative_status==="active"&&item.registration_status==="ACTIVATED")??[];
   const roster=data?.rosters.filter(item=>item.activity_id===activityId&&item.discipline===rosterDiscipline).map(item=>item.participant_id)??[];
+  const rosterDirty=!sameRoster(selected,roster);
   const tournament=data?.tournaments.find(item=>item.activity_id===activityId&&item.status!=="cancelled");
   const activeTournament=tournament&&tournament.status!=="finished";
   const entryPlayers=(entryId:string|null)=>{
@@ -109,6 +106,7 @@ export function CompetitionCenter(){
   })??[];
   const stationType=activity?.activity_type==="foosball"?"foosball":"playstation";
   const canCall=(match:Data["matches"][number])=>sides(match.id).every(side=>side.length>0)&&available(sides(match.id).flat())&&freeStations(stationType).length>0;
+  const scheduledMatches=[...matches].sort((a,b)=>Number(b.status==="pending"&&canCall(b))-Number(a.status==="pending"&&canCall(a)));
   const next=matches.find(match=>(match.status==="pending"||match.status==="called"&&!match.station_id)&&canCall(match));
   const groups=data?.groups.filter(item=>item.activity_id===activityId&&item.rules.discipline===discipline)??[];
   const results=data?.groupResults.filter(item=>groups.some(group=>group.id===item.challenge_id))??[];
@@ -132,7 +130,7 @@ export function CompetitionCenter(){
     await post({action:"scoreScale",activityId,points:parsed});
   };
   const saveRoster=async()=>{if(activity)await post({action:"roster",activityId,discipline:rosterDiscipline,participantIds:selected})};
-  const confirm=async()=>{if(preview&&activity){const result=await post({action:"tournament",activityId,name:activity.name,orderedIds:preview});if(result)setPreview(null)}};
+  const confirm=async()=>{if(preview&&activity&&!rosterDirty){const result=await post({action:"tournament",activityId,name:activity.name,orderedIds:preview});if(result)setPreview(null)}};
   const move=(index:number,delta:number)=>setPreview(current=>{if(!current)return current;const next=[...current],target=index+delta;if(target<0||target>=next.length)return current;[next[index],next[target]]=[next[target],next[index]];return next});
   const finishMatch=async(match:Data["matches"][number])=>{
     const rawHome=scores[`${match.id}:home`],rawAway=scores[`${match.id}:away`];
@@ -184,10 +182,10 @@ export function CompetitionCenter(){
     <div className="mt-6 grid gap-6 xl:grid-cols-2">
       <section className="panel cut p-5"><h2 className="text-xl font-black">1. Elegir participantes</h2>
         {activity?.activity_type==="roblox"&&<div className="mt-4 flex flex-wrap gap-2">{games.map(item=><button key={item[0]} onClick={()=>{setDiscipline(item[0]);setComparison("standard")}} className={`rounded border px-3 py-2 text-xs font-bold ${discipline===item[0]?"border-cyan-300 bg-cyan-300/10":"border-white/15"}`}>{item[1]}</button>)}</div>}
-        <p className="mt-3 text-xs text-slate-400">Marcá solo a quienes participarán en este juego. Pueden jugar en otros cuando estén libres.</p>
-        <div className="mt-4 grid gap-2 sm:grid-cols-2">{active.map(player=><label key={player.id} className={`flex cursor-pointer items-center gap-2 rounded border p-3 text-sm ${selected.includes(player.id)?"border-cyan-300/60 bg-cyan-300/10":"border-white/10"}`}><input type="checkbox" checked={selected.includes(player.id)} onChange={()=>{setSelected(current=>current.includes(player.id)?current.filter(id=>id!==player.id):[...current,player.id]);setPreview(null)}} className="accent-cyan-300"/><span className="flex-1">#{player.player_number} {player.gamer_tag||player.first_name}</span><small className="text-slate-400">{stateName[player.operational_status]??player.operational_status}</small></label>)}</div>
+        <p className="mt-3 text-xs text-slate-400">Marcá a todos los participantes de este juego, incluso si están jugando en otro. Los ocupados quedan incluidos y esperan su turno.</p>
+        <button type="button" disabled={busy||Boolean(activeTournament)} onClick={()=>{setSelected(active.map(player=>player.id));setPreview(null)}} className="ghost-action mt-3 px-3 py-2 text-xs">Seleccionar todos los activados ({active.length})</button><div className="mt-4 grid gap-2 sm:grid-cols-2">{active.map(player=><label key={player.id} className={`flex cursor-pointer items-center gap-2 rounded border p-3 text-sm ${selected.includes(player.id)?"border-cyan-300/60 bg-cyan-300/10":"border-white/10"}`}><input type="checkbox" disabled={busy||Boolean(activeTournament)} checked={selected.includes(player.id)} onChange={()=>{setSelected(current=>current.includes(player.id)?current.filter(id=>id!==player.id):[...current,player.id]);setPreview(null)}} className="accent-cyan-300"/><span className="flex-1">#{player.player_number} {player.gamer_tag||player.first_name}</span><small className="text-slate-400">{stateName[player.operational_status]??player.operational_status}</small></label>)}</div>
         {!active.length&&<p className="mt-4 text-sm text-amber-200">Primero activá jugadores en Recepción.</p>}
-        <button disabled={busy||!activity} onClick={()=>void saveRoster()} className="primary-action mt-4 w-full py-3 text-sm disabled:opacity-40">Guardar selección ({selected.length})</button>
+        <button disabled={busy||!activity||Boolean(activeTournament)} onClick={()=>void saveRoster()} className="primary-action mt-4 w-full py-3 text-sm disabled:opacity-40">Guardar selección ({selected.length})</button>{rosterDirty&&<p role="alert" className="mt-2 text-sm text-amber-200">Tenés {selected.length} marcados y {roster.length} guardados. Guardá la selección antes de sortear.</p>}{activeTournament&&<p className="mt-2 text-xs text-slate-400">La lista ya forma parte del torneo confirmado.</p>}
       </section>
       <section className="panel cut p-5"><h2 className="text-xl font-black">2. {activity?.activity_type==="roblox"?"Próximo grupo":"Sortear y confirmar"}</h2>
         {activity?.activity_type==="roblox"?<div className="mt-4 space-y-4">
@@ -205,14 +203,14 @@ export function CompetitionCenter(){
           {activeTournament?<p className="rounded border border-lime-300/25 p-3 text-sm text-lime-200">Ya hay un torneo activo para este juego.</p>:<>
             <p className="text-sm text-slate-300">{roster.length} seleccionados. El sorteo fija posiciones, aunque algún jugador esté ocupado ahora.</p>
             {activity?.activity_type==="foosball"&&roster.length%2!==0&&<p className="mt-2 rounded border border-amber-300/30 p-3 text-xs text-amber-200">Metegol necesita una cantidad par. Agregá un suplente o dejá un jugador en espera antes del sorteo.</p>}
-            <button disabled={busy||roster.length<(activity?.activity_type==="foosball"?4:2)||activity?.activity_type==="foosball"&&roster.length%2!==0} onClick={()=>setPreview(drawOrder(roster,activity?.activity_type==="foosball"))} className="primary-action mt-4 w-full py-3 text-xs disabled:opacity-40">{preview?"Repetir sorteo":"Sortear posiciones"}</button>
-            {preview&&<div className="mt-4 space-y-2"><p className="text-xs text-cyan-200">Vista previa. En Metegol cada dos jugadores consecutivos forman un dúo. Ajustá antes de confirmar.</p>{preview.map((id,index)=><div key={id} className="flex items-center justify-between rounded bg-white/5 px-3 py-2 text-sm"><span>{index+1}. {playerName(id)}</span><div className="flex gap-2"><button onClick={()=>move(index,-1)} aria-label={`Subir a ${playerName(id)}`} className="ghost-action px-2">↑</button><button onClick={()=>move(index,1)} aria-label={`Bajar a ${playerName(id)}`} className="ghost-action px-2">↓</button></div></div>)}<button disabled={busy} onClick={()=>void confirm()} className="primary-action w-full py-3 text-xs">Confirmar torneo</button></div>}
+            <button disabled={busy||rosterDirty||roster.length<(activity?.activity_type==="foosball"?4:2)||activity?.activity_type==="foosball"&&roster.length%2!==0} onClick={()=>setPreview(tournamentDrawOrder(roster,activity?.activity_type==="foosball",id=>available([id])))} className="primary-action mt-4 w-full py-3 text-xs disabled:opacity-40">{preview?"Repetir sorteo":"Sortear posiciones"}</button>
+            {preview&&<div className="mt-4 space-y-2"><p className="text-xs text-cyan-200">{preview.length} jugadores incluidos · {preview.filter(id=>available([id])).length} libres ahora. En Metegol cada dos jugadores consecutivos forman un dúo. Ajustá antes de confirmar.</p>{preview.map((id,index)=><div key={id} className="flex items-center justify-between rounded bg-white/5 px-3 py-2 text-sm"><span>{index+1}. {playerName(id)}</span><div className="flex gap-2"><button onClick={()=>move(index,-1)} aria-label={`Subir a ${playerName(id)}`} className="ghost-action px-2">↑</button><button onClick={()=>move(index,1)} aria-label={`Bajar a ${playerName(id)}`} className="ghost-action px-2">↓</button></div></div>)}<button disabled={busy||rosterDirty} onClick={()=>void confirm()} className="primary-action w-full py-3 text-xs">Confirmar torneo</button></div>}
           </>}
-          {tournament&&<div className="mt-6"><p className="mb-3 text-sm text-cyan-100">Para anunciar jugadores y escuchar sus nombres en la TV, usá «TV + voz» en el enfrentamiento. «Mostrar cuadro» presenta el sorteo completo.</p><h3 className="font-black">{tournament.name} · {tournament.status}</h3><button disabled={busy} onClick={()=>void post({action:"announceDraw",tournamentId:tournament.id})} className="ghost-action mt-3 w-full py-3 text-xs">Mostrar cuadro del sorteo en TV</button>{tournament.champion_entry_id&&<p className="mt-3 text-lime-200">Campeón: {entryPlayers(tournament.champion_entry_id).map(playerName).join(" + ")}</p>}</div>}
+          {tournament&&<div className="mt-6"><p className="mb-3 text-sm text-cyan-100">Para anunciar jugadores y escuchar sus nombres en la TV, usá «TV + voz» en el enfrentamiento. «Mostrar cuadro» presenta el sorteo completo.</p><h3 className="font-black">{tournament.name} · {tournament.status}</h3><p className="mt-2 text-sm text-cyan-200">{data?.entries.filter(entry=>entry.tournament_id===tournament.id).flatMap(entry=>entryPlayers(entry.id)).length} jugadores incluidos{tournament.entry_kind==="team"?` · ${data?.entries.filter(entry=>entry.tournament_id===tournament.id).length} parejas`:""}</p><button disabled={busy} onClick={()=>void post({action:"announceDraw",tournamentId:tournament.id})} className="ghost-action mt-3 w-full py-3 text-xs">Mostrar cuadro del sorteo en TV</button>{tournament.champion_entry_id&&<p className="mt-3 text-lime-200">Campeón: {entryPlayers(tournament.champion_entry_id).map(playerName).join(" + ")}</p>}</div>}
         </div>}
       </section>
     </div>
-    {activity?.activity_type!=="roblox"&&tournament&&<section className="mt-6"><h2 className="text-2xl font-black">3. Enfrentamientos</h2><p className="mt-2 text-sm text-slate-400">Recomendado: {next?sides(next.id).map(side=>side.map(playerName).join(" + ")).join(" VS "):"Esperando jugadores o recursos libres"}</p><div className="mt-4 grid gap-3 lg:grid-cols-2">{matches.map(matchCard)}</div></section>}
+    {activity?.activity_type!=="roblox"&&tournament&&<section className="mt-6"><h2 className="text-2xl font-black">3. Enfrentamientos</h2><p className="mt-2 text-sm text-slate-400">Recomendado: {next?sides(next.id).map(side=>side.map(playerName).join(" + ")).join(" VS "):"Esperando jugadores o recursos libres"}</p><div className="mt-4 grid gap-3 lg:grid-cols-2">{scheduledMatches.map(matchCard)}</div></section>}
     <section className="panel cut mt-6 p-5"><h2 className="text-xl font-black">Estado del evento</h2><p className="mt-2 text-sm text-slate-400">Tiempo mínimo orientativo: {estimate?String(estimate)+" minutos":"sin partidas pendientes"}. Referencia: FIFA 6 min, Metegol 8 min y Roblox 10 min por grupo.</p><div className="mt-4 grid gap-3 md:grid-cols-3">{allRecommendations.map(item=><div key={item.title} className="rounded border border-cyan-300/20 bg-cyan-300/5 p-3"><b>{item.title}</b><small className="ml-2 text-slate-400">{item.resource}</small><p className="mt-2 text-xs text-cyan-100">{item.next}</p></div>)}</div><div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{data?.players.map(player=>{const assignment=data.assignments.find(item=>item.participant_id===player.id);const station=data.stations.find(item=>item.id===assignment?.station_id);return <div key={player.id} className="rounded border border-white/10 p-3 text-sm"><b>{player.gamer_tag||player.first_name}</b><small className="mt-1 block text-slate-400">{stateName[player.operational_status]??player.operational_status}{station?" · "+station.name:""}</small></div>})}</div><p className="mt-3 text-xs text-slate-500">La ficha de Jugadores permite cambiar manualmente la disponibilidad.</p></section>
   </main></AppShell>;
 }
