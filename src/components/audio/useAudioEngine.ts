@@ -107,7 +107,12 @@ export function useAudioEngine() {
         }
         if(!segment.url)continue;
         const audio=new Audio(segment.url);audio.preload="auto";audio.volume=segment.volume*volume;audio.muted=muted;current.current=audio;audio.load();
-        await new Promise<void>(resolve=>{const done=()=>{audio.removeEventListener("ended",done);audio.removeEventListener("error",done);if(releaseCurrentSegment.current===done)releaseCurrentSegment.current=null;resolve()};releaseCurrentSegment.current=done;audio.addEventListener("ended",done,{once:true});audio.addEventListener("error",done,{once:true});void audio.play().catch(done)});
+        await new Promise<void>((resolve,reject)=>{
+          const cleanup=()=>{audio.removeEventListener("ended",done);audio.removeEventListener("error",failed);if(releaseCurrentSegment.current===done)releaseCurrentSegment.current=null};
+          const done=()=>{cleanup();resolve()};
+          const failed=()=>{cleanup();reject(new Error(`No se pudo reproducir: ${segment.label || "audio de la secuencia"}`))};
+          releaseCurrentSegment.current=done;audio.addEventListener("ended",done,{once:true});audio.addEventListener("error",failed,{once:true});void audio.play().catch(failed);
+        });
       }
       return;
     }

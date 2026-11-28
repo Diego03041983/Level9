@@ -48,11 +48,12 @@ export default function TvPage(){
       // Changing stage intentionally cancels the previous pending audio.play().
       if(playedScene.current!==current.id||(reason instanceof Error&&reason.name==="AbortError"))return;
       if(sceneIsBreachSequence(current)){setBreachFailure({sceneId:current.id,message:reason instanceof Error?reason.message:"No se pudo reproducir NEXUS"});void acknowledge(current.id,"failed","No se pudo reproducir el audio de NEXUS");return}
+      if(current.payload.sessionId&&current.sound.sequence?.length){finishScene(current,"failed",reason instanceof Error?reason.message:"No se pudo reproducir la locución");return}
       setAudioEndedSceneId(current.id);
       void acknowledge(current.id,"failed",reason instanceof Error?reason.message:"Audio playback failed");
     });
     void acknowledge(current.id,"started");
-  },[acknowledge,current,playScene]);
+  },[acknowledge,current,finishScene,playScene]);
   useEffect(()=>{
     if(!started||!current)return;
     stop();
