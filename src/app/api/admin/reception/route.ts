@@ -121,7 +121,7 @@ export async function POST(request: Request) {
       const { data: current, error: currentError } = await supabase.from("reception_sessions")
         .select("id,event_id,display_device_id,protocol_state,status,version")
         .eq("id", operation.sessionId).eq("event_id", event.id).eq("version", operation.expectedVersion).maybeSingle();
-      if (currentError || !current) throw new AdminApiError(409, "CONTROL_FAILED", "La sesión cambió; actualizando…");
+      if (currentError || !current) throw new AdminApiError(409, "CONTROL_FAILED", "La etapa cambió. Actualizamos el estado; volvé a confirmar si todavía se solicita el nickname.");
       const expectedStatus = operation.action === "pause" ? "active" : "paused";
       if (current.status !== expectedStatus) throw new AdminApiError(409, "CONTROL_FAILED", "La reproducción ya cambió de estado");
       const nextStatus = operation.action === "pause" ? "paused" : "active";
@@ -151,10 +151,10 @@ export async function POST(request: Request) {
       p_idempotency_key: `reception:${operation.sessionId}:${operation.action}:${randomUUID()}`,
     });
     if (error) {
-      const message = error.code === "40001" ? "La sesión cambió; actualizando…"
-        : error.code === "23505" ? "Ese nickname ya está utilizado"
+      const message = error.code === "40001" ? "La etapa cambió. Actualizamos el estado; volvé a confirmar si todavía se solicita el nickname."
+        : error.code === "23505" ? "Ese nickname ya está utilizado por otro jugador. Elegí otro nombre."
         : "No se pudo aplicar la acción";
-      throw new AdminApiError(409, "CONTROL_FAILED", message);
+      throw new AdminApiError(409, error.code === "40001" ? "SESSION_CHANGED" : "CONTROL_FAILED", message);
     }
     return Response.json({ session: data });
   } catch (error) { return adminErrorResponse(error); }
