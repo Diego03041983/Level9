@@ -55,6 +55,26 @@ try {
       if (!native) await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
       console.log(`${native ? "native bridge" : "HTML video"} stage ${index}: ${started.at - sent}ms`);
     }
+    // Reception must notify completion at media end, before the five-second visual hold.
+    for (const [index, type] of [[4, "NEXUS_DETECTION"], [5, "NEXUS_NICKNAME_CONFIRMED"]]) {
+      const scene = {...makeScene(index), scene_type:type, sound:{}};
+      scenes = [scene];
+      await page.waitForFunction(()=>document.querySelector("video")!==null);
+      const deadline = Date.now()+6000;
+      while(!acks.some(ack=>ack.sceneId===scene.id&&ack.status==="started")&&Date.now()<deadline)await page.waitForTimeout(50);
+      assert.ok(acks.some(ack=>ack.sceneId===scene.id&&ack.status==="started"));
+      const endedAt=Date.now();
+      await page.evaluate(native=>{
+        if(native){const calls=window.nativeCalls.filter(call=>call.action==="play");window.dispatchEvent(new CustomEvent("level9-video",{detail:{id:calls.at(-1).id,type:"ended"}}));}
+        else document.querySelector("video").dispatchEvent(new Event("ended"));
+      },native);
+      while(!acks.some(ack=>ack.sceneId===scene.id&&ack.status==="completed")&&Date.now()-endedAt<2000)await page.waitForTimeout(25);
+      const completed=acks.find(ack=>ack.sceneId===scene.id&&ack.status==="completed");
+      assert.ok(completed,`${type} waited for visual hold before unlocking admin`);
+      assert.ok(completed.at-endedAt<1500);
+      assert.equal(await page.locator("video").count(),1,"last frame disappeared before visual hold");
+      console.log(`${native?"native":"HTML"} ${type} form ready acknowledgement: ${completed.at-endedAt}ms`);
+    }
     // FIFA sends a character video path alongside the photo layout. The photo
     // renderer must still start its WAV sequence and complete the announcement.
     let audioRequests = 0;

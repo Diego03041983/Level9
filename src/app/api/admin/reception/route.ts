@@ -9,14 +9,17 @@ export async function GET(request: NextRequest) {
   try {
     const eventId = request.nextUrl.searchParams.get("eventId") ?? undefined;
     const { supabase, event } = await requireAdminEvent(eventId);
+    const stateOnly = request.nextUrl.searchParams.get("stateOnly") === "1";
     const [participantsResult, sessionsResult, devicesResult, assignmentsResult] = await Promise.all([
       supabase.from("participants").select("id,first_name,last_name,gamer_tag,player_number,avatar_key,photo_path,is_celebrant,administrative_status,operational_status,registration_status,arrived_at,activated_at").eq("event_id", event.id).order("player_number"),
       supabase.from("reception_sessions").select("id,event_id,participant_id,display_device_id,protocol_mode,protocol_state,status,version,started_at,completed_at,updated_at").eq("event_id", event.id).order("started_at", { ascending: false }).limit(100),
-      supabase.from("display_devices").select("id,name,last_seen_at,revoked_at,audio_enabled").eq("event_id", event.id).is("revoked_at", null).order("created_at"),
-      supabase.from("reception_media_assignments").select("id,event_id,participant_id,scene_key,media_kind,media_asset_id,cue_ms,loop,volume,media_assets(id,name,storage_path,mime_type,metadata)").eq("event_id", event.id).order("scene_key"),
+      stateOnly ? Promise.resolve({data:[],error:null}) : supabase.from("display_devices").select("id,name,last_seen_at,revoked_at,audio_enabled").eq("event_id", event.id).is("revoked_at", null).order("created_at"),
+      stateOnly ? Promise.resolve({data:[],error:null}) : supabase.from("reception_media_assignments").select("id,event_id,participant_id,scene_key,media_kind,media_asset_id,cue_ms,loop,volume,media_assets(id,name,storage_path,mime_type,metadata)").eq("event_id", event.id).order("scene_key"),
     ]);
     const failure = [participantsResult.error, sessionsResult.error, devicesResult.error, assignmentsResult.error].find(Boolean);
     if (failure) throw new AdminApiError(500, "READ_FAILED", "No se pudo cargar la recepción NEXUS");
+
+    if (stateOnly) return Response.json({participants:participantsResult.data ?? [],sessions:sessionsResult.data ?? []}, {headers:noStore});
 
     type Assignment = { media_assets?: { storage_path?: string } | { storage_path?: string }[] | null; [key: string]: unknown };
     const assignments = (assignmentsResult.data ?? []) as unknown as Assignment[];
@@ -151,6 +154,15 @@ export async function POST(request: Request) {
       p_idempotency_key: `reception:${operation.sessionId}:${operation.action}:${randomUUID()}`,
     });
     if (error) {
+      if (error.code === "23505" && operation.action === "nickname") {
+        const entered = typeof operation.payload.nickname === "string" ? operation.payload.nickname.trim() : "";
+        const { data: session } = await supabase.from("reception_sessions").select("participant_id").eq("id",operation.sessionId).eq("event_id",event.id).maybeSingle();
+        const { data: players } = await supabase.from("participants").select("id,first_name,last_name,gamer_tag").eq("event_id",event.id).neq("administrative_status","withdrawn");
+        const requested = entered || players?.find(player=>player.id===session?.participant_id)?.first_name || "";
+        const owner = players?.find(player=>player.id!==session?.participant_id && player.gamer_tag?.toLowerCase()===requested.toLowerCase());
+        const name = owner ? [owner.first_name,owner.last_name].filter(Boolean).join(" ") : "otro jugador";
+        throw new AdminApiError(409,"NICKNAME_TAKEN",`No se puede guardar «${requested}»: ese nickname ya está en uso por ${name}. Elegí otro.`);
+      }
       const message = error.code === "40001" ? "La etapa cambió. Actualizamos el estado; volvé a confirmar si todavía se solicita el nickname."
         : error.code === "23505" ? "Ese nickname ya está utilizado por otro jugador. Elegí otro nombre."
         : "No se pudo aplicar la acción";

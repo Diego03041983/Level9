@@ -25,7 +25,13 @@ export default function TvPage(){
   const accept=useCallback((row:SceneEventRow)=>{const scene=normalizeScene(row);if(!deviceId.current||!shouldAcceptScene(scene,deviceId.current,processed.current))return;const nexusSession=scene.scene_type.toUpperCase().startsWith("NEXUS_")?scene.payload.sessionId:undefined;if(nexusSession){const latest=latestNexusScene.current.get(nexusSession);if(latest&&compareDisplaySceneOrder(scene,latest)<=0){processed.current.add(scene.id);localStorage.setItem(PROCESSED_STORAGE_KEY,JSON.stringify([...processed.current].slice(-200)));return}if(latest)processed.current.add(latest.id);latestNexusScene.current.set(nexusSession,scene)}prepareSpeech(scene);void ackRef.current(scene.id,"received");if(scene.scene_type.toUpperCase()==="DISPLAY_COMMAND"&&scene.payload.action){void ackRef.current(scene.id,"started");if(scene.payload.action==="pause")setPlaybackPaused(true);if(scene.payload.action==="resume")setPlaybackPaused(false);if(scene.payload.action==="skip")setSkipSignal(value=>value+1);if(scene.payload.action==="clear_queue")setPlaybackQueue(state=>({...state,pending:[]}));if(scene.payload.action==="clear_competitions")setPlaybackQueue(clearCompetitionScenes);if(scene.payload.action==="stop"||scene.payload.action==="home"){setPlaybackQueue(state=>({...state,pending:[]}));setSkipSignal(value=>value+1)}processed.current.add(scene.id);localStorage.setItem(PROCESSED_STORAGE_KEY,JSON.stringify([...processed.current].slice(-200)));void ackRef.current(scene.id,"completed");return}setPlaybackQueue(state=>queueDisplayScene(state,scene))},[prepareSpeech]);
   const connection=useDisplayConnection(accept);
   const {acknowledge,heartbeat,pairing}=connection;const {pause,resume,playScene,setMuted,setVolume,stop,unlock,muted}=audio;
-  const finishScene=useCallback((scene:DisplayScene,status:"completed"|"failed"|"skipped",error?:string)=>{if(finishing.current.has(scene.id))return;finishing.current.add(scene.id);void acknowledge(scene.id,status,error);processed.current.add(scene.id);playedScene.current="";sceneTimer.current={sceneId:"",remainingMs:0};localStorage.setItem(PROCESSED_STORAGE_KEY,JSON.stringify([...processed.current].slice(-200)));setPlaybackQueue(state=>{if(state.current?.id!==scene.id)return state;const [next,...pendingScenes]=state.pending;if(!next)stop();return{current:next??null,pending:pendingScenes}})},[acknowledge,stop]);
+  const completedAcks=useRef(new Map<string,Promise<boolean>>());
+  const acknowledgeCompletion=useCallback((id:string)=>{
+    const existing=completedAcks.current.get(id);if(existing)return existing;
+    const request=acknowledge(id,"completed").then(ok=>{if(!ok)completedAcks.current.delete(id);return ok});
+    completedAcks.current.set(id,request);return request;
+  },[acknowledge]);
+  const finishScene=useCallback((scene:DisplayScene,status:"completed"|"failed"|"skipped",error?:string)=>{if(finishing.current.has(scene.id))return;finishing.current.add(scene.id);if(status==="completed")void acknowledgeCompletion(scene.id);else void acknowledge(scene.id,status,error);processed.current.add(scene.id);playedScene.current="";sceneTimer.current={sceneId:"",remainingMs:0};localStorage.setItem(PROCESSED_STORAGE_KEY,JSON.stringify([...processed.current].slice(-200)));setPlaybackQueue(state=>{if(state.current?.id!==scene.id)return state;const [next,...pendingScenes]=state.pending;if(!next)stop();return{current:next??null,pending:pendingScenes}})},[acknowledge,acknowledgeCompletion,stop]);
   useEffect(()=>{deviceId.current=pairing?.deviceId??"";ackRef.current=acknowledge},[acknowledge,pairing]);
 
   useEffect(()=>{try{const ids=JSON.parse(localStorage.getItem(PROCESSED_STORAGE_KEY)??"[]") as unknown;if(Array.isArray(ids))processed.current=new Set(ids.filter((id):id is string=>typeof id==="string").slice(-200))}catch{/* corrupt local state is safely ignored */}},[]);
@@ -89,9 +95,11 @@ export default function TvPage(){
       const watchdog=window.setTimeout(()=>setAudioEndedSceneId(current.id),30_000);
       return()=>clearTimeout(watchdog);
     }
+    // Unlock the operator form at media end, independently of the visual hold.
+    if(current.payload.sessionId && ["NEXUS_DETECTION","NEXUS_NICKNAME_CONFIRMED"].includes(current.scene_type))void acknowledgeCompletion(current.id);
     const timer=window.setTimeout(()=>finishScene(current,"completed"),current.scene_type==="GLITCH_DEFEATED"?250:sceneIsBreachSequence(current)?5000:pending.length?600:5000);
     return()=>clearTimeout(timer);
-  },[audioEndedSceneId,current,finishScene,pending.length,playbackPaused,videoEndedSceneId]);
+  },[acknowledgeCompletion,audioEndedSceneId,current,finishScene,pending.length,playbackPaused,videoEndedSceneId]);
   const failVideo=useCallback((message:string)=>{if(!current)return;if(sceneIsBreachSequence(current)){setBreachFailure({sceneId:current.id,message});void acknowledge(current.id,"failed",message);return}finishScene(current,"failed",message)},[acknowledge,current,finishScene]);
   const retryBreach=useCallback(()=>{if(!current)return;setBreachFailure(null);setBreachAttempt(value=>value+1);if(audioEndedSceneId!==current.id){playedScene.current="";beginPlayback()}},[audioEndedSceneId,beginPlayback,current]);
   useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.key==="Enter"||event.key===" ")&&!started&&pairing)void start();if(event.key.toLowerCase()==="m")setMuted(!muted)};window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key)},[muted,pairing,setMuted,start,started]);
